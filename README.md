@@ -16,10 +16,10 @@ I’ve broken the process into 7 steps with a Checklist for each.
 ### Step 1: Plan
 
 - [ ] Choose one of the dataset pairs from the options at the end of this document.
-Find a third publicly available dataset that joins to at least one of the datasets above. 
-Record the third dataset’s source, name, and join key to one of the original 2 datasets. 
-Develop 2 business questions that need all three datasets to answer. 
-Document initial plans for the pipeline configuration.  
+- [ ] Find a third publicly available dataset that joins to at least one of the datasets above. 
+- [ ] Record the third dataset’s source, name, and join key to one of the original 2 datasets. 
+- [ ] Develop 2 business questions that need all three datasets to answer. 
+- [ ] Document initial plans for the pipeline configuration.  
 
 ### Step 2: Set up the Source Systems
 
