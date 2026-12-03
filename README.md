@@ -9,7 +9,7 @@ You will build a custom ELT pipeline using the tools and techniques we have cove
 
 The final submission will be a zip file of your Git repository and a PDF of your report delivered as a professional slide deck (more on this later). 
 
-The Process:
+## The Process:
 
 I’ve broken the process into 7 steps with a Checklist for each. 
 
