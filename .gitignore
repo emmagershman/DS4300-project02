@@ -1,0 +1,10 @@
+.env
+.DS_Store
+.vscode/
+.ipynb_checkpoints/
+__pycache__/
+# Large source files are NOT committed (assignment rule). See README "Data".
+data/*.csv
+data/*.geojson
+data/*.json
+manifests/

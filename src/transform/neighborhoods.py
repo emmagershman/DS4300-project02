@@ -70,13 +70,22 @@ def with_neighborhood_key(df: DataFrame, name_col: str) -> DataFrame:
 
 
 def load_boundaries(spark: SparkSession, path: str, name_prop: str = "name") -> list[tuple[str, bytes]]:
-    """Read the neighborhood GeoJSON (local path or s3a://) into (normalized name, WKB) pairs."""
+    """Read neighborhood boundaries (local path or s3a://) into (normalized name, WKB) pairs.
+
+    Accepts the bronze JSON Lines file (one GeoJSON Feature per line, as written
+    by pipeline/extract_to_bronze.py) or a whole GeoJSON FeatureCollection.
+    """
     from shapely import to_wkb
     from shapely.geometry import shape
 
     text = spark.read.text(path, wholetext=True).first()[0]
+    stripped = text.lstrip()
+    if stripped.startswith("{") and '"FeatureCollection"' in stripped[:200]:
+        features = json.loads(text)["features"]
+    else:
+        features = [json.loads(line) for line in text.splitlines() if line.strip()]
     out = []
-    for feat in json.loads(text)["features"]:
+    for feat in features:
         geom = shape(feat["geometry"])
         if not geom.is_valid:
             geom = geom.buffer(0)
