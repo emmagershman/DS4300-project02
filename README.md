@@ -1,3 +1,11 @@
+# DS4300 Project 02 — Boston Airbnb × Crime ELT
+
+**Run:** `docker compose up --build` (see `NOTES.md` for design decisions, counts, and status).
+**Data:** put the four source files in `./data/` (git-ignored, too large for the repo):
+`listings.csv`, `neighbourhoods.geojson`, `crime_incident_reports.csv`, `boston_neighborhood_boundaries.json`.
+
+---
+
 # Project 2 - ELT Time
 
 Due Date: Dec 14, 2026 @ 11:59 pm EST.  NO LATE SUBMISSIONS ACCEPTED

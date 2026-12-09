@@ -1,0 +1,133 @@
+# DS 4300 Project 2 - Boston Airbnb x Crime ELT pipeline.
+#
+#   docker compose up --build        # whole pipeline, start to finish
+#   docker compose down -v           # stop and wipe all emulated data
+#
+# Order of operations (each one-shot service waits for the previous one):
+#   floci, mongo           source/lake infrastructure (long-running)
+#   seed-sources           Step 2: loads ./data into RDS Postgres + MongoDB, then exits
+#   extract-bronze         Step 3: sources -> s3://lake/raw/<dataset>/<date>/ + manifests, then exits
+#   spark-iceberg          Jupyter + Spark; Steps 4-7 jobs will be run from here (spark-submit)
+#
+# Based on NU-DS4300/intro-DE-floci (docker-compose.yaml + compose-spark-intro.yaml).
+
+x-aws-env: &aws-env
+  # 12-digit key on purpose: Floci reads it as the account id (000000000000).
+  AWS_ACCESS_KEY_ID: "000000000000"
+  AWS_SECRET_ACCESS_KEY: test
+  AWS_REGION: us-east-1
+  AWS_DEFAULT_REGION: us-east-1
+  AWS_ENDPOINT_URL: http://floci:4566
+  AWS_PAGER: ""
+
+x-source-env: &source-env
+  RDS_INSTANCE: boston-db
+  PG_DB: boston
+  PG_MASTER_USER: postgresuser
+  PG_MASTER_PASSWORD: postgrespw
+  PG_ETL_USER: etluser
+  PG_ETL_PASSWORD: etlpassword
+  MONGO_URI: mongodb://mongoadmin:mongopw@mongo:27017/?authSource=admin
+  MONGO_DB: boston_geo
+  LAKE_BUCKET: lake
+
+services:
+  # AWS emulator: S3, Glue (+ Iceberg REST at /iceberg), Athena, STS, RDS.
+  floci:
+    image: floci/floci:nightly-11152026
+    container_name: floci
+    networks: [lakehouse_net]
+    ports:
+      - 4566:4566
+    environment:
+      - FLOCI_STORAGE_MODE=hybrid
+      - FLOCI_SERVICES_UI_ENABLED=true
+      - FLOCI_DEFAULT_ACCOUNT_ID=000000000000
+      - AWS_DEFAULT_REGION=us-east-1
+    volumes:
+      # Floci starts RDS Postgres, the console and Athena's engine as sidecars.
+      - /var/run/docker.sock:/var/run/docker.sock
+
+  # Document source system for the two GeoJSON datasets.
+  mongo:
+    image: mongo:7
+    container_name: mongo
+    networks: [lakehouse_net]
+    ports:
+      - 27017:27017
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: mongoadmin
+      MONGO_INITDB_ROOT_PASSWORD: mongopw
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # Step 2: create + fill the source systems from ./data. Idempotent.
+  seed-sources:
+    build: pipeline/
+    container_name: seed-sources
+    init: true
+    networks: [lakehouse_net]
+    depends_on:
+      floci:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+    environment:
+      <<: [*aws-env, *source-env]
+      DATA_DIR: /data
+    volumes:
+      - ./data:/data:ro
+    command: ["python", "-u", "seed_sources.py"]
+
+  # Step 3: extract every dataset, untransformed, into the bronze/raw zone of S3.
+  extract-bronze:
+    build: pipeline/
+    container_name: extract-bronze
+    init: true
+    networks: [lakehouse_net]
+    depends_on:
+      seed-sources:
+        condition: service_completed_successfully
+    environment:
+      <<: [*aws-env, *source-env]
+      MANIFEST_DIR: /manifests
+    volumes:
+      # Local copy of each manifest, handy for the report.
+      - ./manifests:/manifests
+    command: ["python", "-u", "extract_to_bronze.py"]
+
+  # Spark 3.5 + Iceberg + Jupyter (http://localhost:8888).
+  spark-iceberg:
+    container_name: spark-iceberg
+    build: spark/
+    networks: [lakehouse_net]
+    depends_on:
+      floci:
+        condition: service_healthy
+      extract-bronze:
+        condition: service_completed_successfully
+    environment:
+      <<: *aws-env
+      PYTHONPATH: /home/iceberg
+    volumes:
+      - ./notebooks:/home/iceberg/notebooks
+      - ./jobs:/home/iceberg/jobs
+      - ./src:/home/iceberg/src
+      - ./init:/opt/init:ro
+    # TODO (Step 6): run the Spark jobs here before starting Jupyter, e.g.
+    #   /opt/init/01-bootstrap-lake.sh && /opt/init/02-run-spark-jobs.sh && exec /bin/notebook
+    command: ["sh", "-c", "/opt/init/01-bootstrap-lake.sh && exec /bin/notebook"]
+    ports:
+      - 8888:8888
+      - 4040:4040
+
+volumes:
+  mongo_data:
+
+networks:
+  lakehouse_net:
