@@ -56,12 +56,18 @@ def normalize_name(name: str | None) -> str | None:
     return NEIGHBORHOOD_ALIASES.get(s, s)
 
 
+_normalize_udf = F.udf(normalize_name, T.StringType())
+
+
 def neighborhood_key(col: Column | str) -> Column:
-    """Spark column version of :func:`normalize_name` (the names contain no diacritics, so no accent step)."""
-    c = F.lower(F.trim(F.regexp_replace(F.col(col) if isinstance(col, str) else col, r"\s+", " ")))
-    c = F.when(c == "", None).otherwise(c)
-    aliases = F.create_map(*[F.lit(x) for pair in NEIGHBORHOOD_ALIASES.items() for x in pair])
-    return F.coalesce(aliases[c], c)
+    """Spark column version of :func:`normalize_name`: strip accents (e.g. "Rōxbury" -> "roxbury"),
+    collapse/trim whitespace, lowercase, empty -> null, then apply NEIGHBORHOOD_ALIASES.
+
+    Uses a Python UDF because Spark has no built-in accent stripping; the inputs
+    are small (one name per listing / neighborhood), so the cost is negligible.
+    Neighborhood names have no numeric part, so there are no leading zeros to restore.
+    """
+    return _normalize_udf(F.col(col) if isinstance(col, str) else col)
 
 
 def with_neighborhood_key(df: DataFrame, name_col: str) -> DataFrame:

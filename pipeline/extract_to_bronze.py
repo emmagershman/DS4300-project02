@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 from psycopg import sql
 
@@ -38,7 +39,8 @@ TAG = "extract"
 MANIFEST_DIR = Path(os.environ.get("MANIFEST_DIR", "/manifests"))
 csv.field_size_limit(sys.maxsize)
 
-s3 = boto3.client("s3")
+# Path-style URLs (http://floci:4566/lake/key): the emulator has no per-bucket DNS names.
+s3 = boto3.client("s3", config=Config(s3={"addressing_style": "path"}))
 
 
 def now_utc():

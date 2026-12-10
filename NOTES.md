@@ -1,15 +1,15 @@
 # DS4300 Project 02 — Shared Notes
 
-_Running notes for both partners. Last updated: 2026-12-09. Due: **Mon Dec 14, 11:59 pm EST** (no late submissions)._
+_Running notes for both partners. Last updated: 2026-12-09 (Step 4 updated to the team's keep/drop decisions). Due: **Mon Dec 14, 11:59 pm EST** (no late submissions)._
 
 ## Status at a glance
 
 | Step | Status | Where |
 |---|---|---|
 | 1. Plan | ✅ Done (initial pipeline plan below) | this file |
-| 2. Source systems | ✅ Code written + tested locally (needs a real `docker compose up` check) | `pipeline/seed_sources.py` |
-| 3. Extract → bronze | ✅ Code written + tested locally (needs a real `docker compose up` check) | `pipeline/extract_to_bronze.py` |
-| 4. Clean → silver Iceberg | ⏳ Next. Join-key helper is ready | `src/transform/neighborhoods.py` |
+| 2. Source systems | ✅ Done, run on Docker Dec 9 (all 4 counts OK) | `pipeline/seed_sources.py` |
+| 3. Extract → bronze | ✅ Code written + tested locally; run `extract-bronze` on Docker | `pipeline/extract_to_bronze.py` |
+| 4. Clean → silver Iceberg | ✅ Code written + tested locally on the full data (Parquet stand-in for Iceberg); run on Docker | `jobs/bronze_to_silver.py` |
 | 5. Integrate → gold Iceberg | ⏳ | |
 | 6. Validation + run everything on `docker compose up` | ⏳ | |
 | 7. Glue + Athena views | ⏳ | |
@@ -73,15 +73,36 @@ docker exec -it spark-iceberg aws s3 ls s3://lake/raw/ --recursive
 docker compose down -v           # full reset
 ```
 
-## Next: Step 4 plan (silver)
+## Step 4 — Clean → silver (`jobs/bronze_to_silver.py`)
 
-Write `jobs/bronze_to_silver.py` and run it with `spark-submit` inside spark-iceberg:
-- Read the CSVs with `spark.read.option("header",True).option("multiLine",True).option("escape",'"').csv("s3a://lake/raw/listings/<date>/")`. Use the newest date folder, or read it from the manifest.
-- Read the JSONL with `spark.read.json(...)`. Flatten `properties.*` into columns. Explode `geometry.coordinates` into a child table (e.g. `silver.neighborhood_boundary_polygons`: name, polygon_idx, ring_idx, point_idx, lon, lat).
-- Explicit types, for example: listings `price` → strip `$` and `,` then decimal(10,2); `host_response_rate` "95%" → double; `t`/`f` → boolean; dates → date. Crime `OCCURRED_ON_DATE` → timestamp, `Lat`/`Long` → double, with 0 or -1 treated as null.
-- Join keys: `with_neighborhood_key(listings, "neighbourhood_cleansed")` and `assign_neighborhood(crimes, boundaries)` from `src/transform/neighborhoods.py`. The helper already handles trim, case, accents, and the Longwood Medical Area → Longwood alias.
-- Duplicates: dedupe listings on `id` and crimes on the full row. Crime `INCIDENT_NUMBER` is unique in this extract, but in general one incident can have several offense rows, so it is safer to dedupe on the full row. Record the counts removed.
-- Write `silver.listings`, `silver.crime_incidents`, `silver.neighborhoods` (+ child tables) as Iceberg.
+Run: `docker exec -it spark-iceberg spark-submit /home/iceberg/jobs/bronze_to_silver.py`
+
+| Bullet | How |
+|---|---|
+| Read raw files in S3 with Spark | Finds the newest `raw/<dataset>/<date>/` folder and reads it through `s3a://` (CSV: `multiLine`, `escape='"'`, `inferSchema=False`; JSONL: `spark.read.text`). Checks that the row count equals the manifest. |
+| Explicit types | `LISTING_SPEC` / `CRIME_SPEC` give every column a type (bigint, int, double, decimal, date, timestamp, boolean). "$1,234.50" → decimal, "95%" → 0.95, t/f and 0/1 → boolean, blank → null. Counts values that fail to convert. Codes stay strings: `incident_number` (keeps leading zeros like `026033126`) and `reporting_area` (has "Extern", "OOJ"). |
+| Flatten nested JSON / explode arrays | GeoJSON `properties.*` → columns. `geometry.coordinates` → child tables `*_points` (one row per vertex; Polygons wrapped as MultiPolygons). `amenities` JSON array → `listing_amenities`. `price_quote_raw` → flattened `quote_*` columns plus child `listing_price_line_items`. |
+| Normalize join keys | `neighborhood_key` = strip accents (NFKD) → trim/collapse spaces → lowercase → aliases (Longwood Medical Area → longwood). Crimes get their key by point-in-polygon against the boundaries. Leading zeros: not applicable to names. |
+| Duplicates | Listings: dedupe on `id`, keeping the latest scrape (**0 removed**). Crimes: dedupe on `incident_number` (**0 removed**). Neighborhoods: dedupe on key (**0**). |
+| Keep/drop (team decisions) | **Crimes with blank Lat/Long dropped: 21,599.** Missing prices **imputed**: neighborhood × room_type median (874), or the citywide room_type median when the group has fewer than 5 priced listings (8). Adds `price_is_imputed`, `price_original`, `price_imputation_source`. `is_available = availability_365 > 0` (483 false; kept). |
+| Iceberg tables | `writeTo(...).createOrReplace()` into Glue DB `silver`. Crimes are partitioned by `year`. Rerun-safe. |
+
+Silver tables and local-test row counts:
+| Table | Rows | One row = |
+|---|---|---|
+| silver.listings | 4,368 | a listing (3,486 real prices + 882 imputed) |
+| silver.listing_amenities | 158,484 | a (listing, amenity) pair |
+| silver.listing_price_line_items | 10,088 | a line of a listing's price quote |
+| silver.crime_incidents | 294,251 | a crime incident with coordinates (315,850 − 21,599 dropped) |
+| silver.neighborhood_boundaries | 26 | an Analyze Boston neighborhood |
+| silver.neighborhood_boundary_points | 32,111 | a polygon vertex |
+| silver.airbnb_neighbourhoods | 26 | an Inside Airbnb neighbourhood |
+| silver.airbnb_neighbourhood_points | 32,295 | a polygon vertex |
+| silver.cleaning_log | 26 | one metric this job recorded (for the report / Step 6) |
+
+Crimes with coordinates but outside every neighborhood polygon (harbor, city edge): **118**. They are kept with a null key and reported as join non-matches in Step 5. An earlier version also used a rough lat/long box, which wrongly removed about 21 valid harbor-area points; the box is gone and the polygons alone decide now. All 25 listing neighborhoods appear among the crime neighborhoods.
+
+Setup changes made for Step 4: `spark/spark-defaults.conf` adds `-Dio.netty.tryReflectionSetAccessible=true`, which Java 17 + Arrow need for the point-in-polygon step. `neighborhood_key` now strips accents through a UDF. Both scripts use path-style S3 addressing, which Floci needs.
 
 ## Open items / decisions to make
 
