@@ -6,7 +6,7 @@ _Running notes for both partners. Last updated: 2026-12-09 (Step 4 updated to th
 
 | Step | Status | Where |
 |---|---|---|
-| 1. Plan | ✅ Done (initial pipeline plan below) | this file |
+| 1. Plan | ✅ Done (initial pipeline plan below; analysis decisions in "Decisions for Steps 4–7") | this file |
 | 2. Source systems | ✅ Done, run on Docker Dec 9 (all 4 counts OK) | `pipeline/seed_sources.py` |
 | 3. Extract → bronze | ✅ Code written + tested locally; run `extract-bronze` on Docker | `pipeline/extract_to_bronze.py` |
 | 4. Clean → silver Iceberg | ✅ Code written + tested locally on the full data (Parquet stand-in for Iceberg); run on Docker | `jobs/bronze_to_silver.py` |
@@ -20,7 +20,7 @@ _Running notes for both partners. Last updated: 2026-12-09 (Step 4 updated to th
 **Dataset pair:** #6, short-term rentals (Inside Airbnb Boston `listings.csv` + `neighbourhoods.geojson`).
 
 **Extra datasets (both from Analyze Boston):**
-- Crime Incident Reports (Aug 2015 – to date, new system). Join key: neighborhood, found by a point-in-polygon test on Lat/Long.
+- Crime Incident Reports (new system; our file covers 2023 – present). Join key: neighborhood, found by a point-in-polygon test on Lat/Long.
 - Boston Neighborhood Boundaries. Join key: `name`. These polygons are used to place each crime in a neighborhood.
 
 **Business questions:**
@@ -62,6 +62,80 @@ Other design choices:
 - **Count check:** the extracted file is re-read from S3 and its rows counted. The job exits 1 if that count doesn't equal both the source count and the baseline.
 - **Same-day rerun safety:** today's prefix is deleted first, then rewritten with fixed file names. Running twice leaves one copy. Earlier dates are never touched.
 - Local test (Postgres 16 + moto S3 + mongomock): seed ×2 and extract ×2 gave all counts OK and 2 objects per prefix.
+
+## Decisions for Steps 4–7 (Dec 9)
+
+### Safety score (one per neighborhood)
+- Score = distinct incidents (`INCIDENT_NUMBER`) assigned to the neighborhood ÷ `sqmiles`, over the whole 2023–present file.
+  - Every row in this extract has a unique `INCIDENT_NUMBER`, so this equals the row count. Counting distinct incidents keeps it correct if a later extract has several offense rows per incident.
+  - 2026 is partial, but every neighborhood gets the same window, so the comparison is fair.
+  - Based on 294,133 incidents: 315,850 − 21,599 with no coordinates (dropped in silver) − 118 outside every polygon.
+- No severity weighting. The report says the score measures frequency only.
+- Normalization: log(incidents per sq mi) → min-max to 0–1 → fixed cutoffs to a 1–5 rating (5 = safest).
+  - Min/max are taken over the 25 neighborhoods other than Harbor Islands, which is rated 5 (see Open items).
+  - Cutoffs (final): 0–0.2 → 5, 0.2–0.4 → 4, 0.4–0.6 → 3, 0.6–0.8 → 2, 0.8–1.0 → 1.
+  - Levels may hold different numbers of neighborhoods.
+  - The log keeps tiny, busy areas from dominating min-max. Areas range from 0.02 sq mi (Leather District) and 0.04 (Bay Village) to 7.29 (Dorchester). Check the distribution after loading.
+- Harbor Islands is included in the ranking.
+
+### Crimes with no coordinates: drop in silver
+- 21,599 rows (6.8%) have blank Lat/Long. `Location` is blank too, because it is just Lat/Long combined. None use 0 or -1 as placeholders.
+- Drop them in Step 4 and record the count removed.
+- Why not recover them:
+  - `STREET` crosses neighborhoods, and `DISTRICT` is larger than a neighborhood.
+  - `REPORTING_AREA` could place about 18.5k of them, but area 77 (Downtown) looks like a default for reports with no real address (5,308 with no coordinates vs 1,625 with them), which would distort Downtown's score.
+- Caveat for the report: they are mostly non-place-specific offenses (Investigate person 2,297 · Sick assist 1,699 · Lost property 1,420). They are not spread evenly by district, though; A1 (downtown) accounts for 7,019.
+
+### Price
+- `price` is text like "$111.62", and 88 values contain commas. Silver strips `$` and `,` and casts to decimal(10,2).
+- Room types: Entire home/apt 3,000 · Private room 1,278 · Hotel room 85 · Shared room 5. Keep `room_type` in gold tables and views so users can filter on it.
+- **882 of 4,368 listings (20%) have no price.** By room type: Entire home/apt 609 · Private room 271 · Shared room 1 · Hotel room 1.
+- **Imputation:**
+  - Fill each missing price with the median price for the same neighborhood × room_type.
+  - Fall back to the citywide room_type median when that group has fewer than 3 priced listings (6 listings).
+  - Median rather than mean, because prices are skewed.
+  - Grouping by neighborhood keeps the Q1 comparison intact.
+- Add `price_is_imputed` (boolean) and keep `price_original` (nullable).
+- Q1 medians use real prices only (`price_is_imputed = false`). Q2 views show the imputed price, labeled as an estimate.
+- Record the imputed count in Steps 4 and 6.
+- Shared room (5) and Hotel room (85) medians are thin. Show `listing_count` next to every median.
+
+### Availability
+- 483 listings have `availability_365 = 0` (no open nights in the next year as of the Sept 20, 2026 scrape). 447 of them have no price.
+- It's a mix: some are dead, others booked up or paused. Last review:
+  - Within 12 months: 151.
+  - 1–2 years before: 43.
+  - 2+ years before: 184.
+  - Never reviewed: 105.
+- Examples:
+  - 496022, Private room in Jamaica Plain, no price, last review 2016. Its link was dead on Dec 9, 2026.
+  - 578946346482183711, South End, $310, 19 reviews in the last 12 months (probably booked up).
+- We did not check the listing links in bulk: automated requests to Airbnb aren't allowed, and a dead link today doesn't prove the listing was inactive on Sept 20.
+- **Keep these listings** with `is_available = (availability_365 > 0)`. Don't use `has_availability`: it is `t` for nearly all of them.
+- Q2 views include unavailable listings and show the flag; users can filter with `WHERE is_available`.
+- **Also add `is_active`** (decided Dec 10) = `availability_365 > 0` OR `last_review >= 2024-09-20`.
+  - So a listing is inactive when it has no open nights in the next year **and** no reviews since Sept 20, 2024 (2 years before the scrape). "Never reviewed" counts as no reviews.
+  - 4,079 active · 289 inactive. All 289 inactive listings have no price, so they get an imputed price. Q1 is unaffected because it uses real prices only.
+  - It is a guess from the data, not a confirmed status. Say so in the report.
+  - Q2 views show every listing with both flags. Users filter with `WHERE is_active` (and/or `WHERE is_available`). Quote the Q2 answers on the slides with `WHERE is_active`.
+
+### Joins
+- Crimes → `neighborhood_key` via point-in-polygon.
+- Listings LEFT JOIN the neighborhood safety table on `neighborhood_key`. Listings are the left table.
+- Expected non-matches to document in Step 5:
+  - Harbor Islands: on the right side, with no listings.
+  - 118 crimes whose coordinates fall outside every polygon (harbor, city edge). Kept in silver with a null key.
+- The 21,599 crimes with no coordinates are removed in Step 4, so they are a cleaning count, not a join non-match.
+
+### Draft gold tables
+- `gold.neighborhood_safety`: one row per neighborhood (26). Columns: incident_count, sqmiles, incidents_per_sqmi, log score, normalized score, safety_rating, listing_count, priced_listing_count, median_price (real prices only).
+- `gold.neighborhood_price_by_room_type`: one row per neighborhood × room_type. Columns: listing_count, priced_listing_count, median_price (real prices only), safety_rating.
+- `gold.listing_safety`: one row per listing (4,368). Columns: listing id, name, listing_url, room_type, price, price_is_imputed, availability_365, is_available, last_review, is_active, neighborhood, safety_rating.
+
+### Stack notes for the slides
+- Floci provides S3, Glue (with Iceberg REST), Athena (DuckDB sidecar), STS and RDS Postgres. MongoDB (`mongo:7`) is our own addition to the class stack.
+- Buckets: `lake` (bronze/raw), `warehouse` (Iceberg), `athena-results`.
+- Glue databases: `silver` and `gold` only, at `s3://warehouse/<layer>`. Bronze stays as raw files in `s3://lake/raw/` and is not a Glue database.
 
 ## How to run
 
@@ -106,7 +180,24 @@ Setup changes made for Step 4: `spark/spark-defaults.conf` adds `-Dio.netty.tryR
 
 ## Open items / decisions to make
 
-- [ ] **Data availability for graders.** Large files are now git-ignored (assignment rule). We need to host `data/` somewhere (Google Drive / OneDrive link in README) or add a one-time download script that caches to `./data`.
-- [ ] Define "safety rating" for Q2. Options: crimes per 1,000 residents (needs population), crimes per sq mi (`sqmiles` is in the boundaries file), or a percentile rank 1–10 across neighborhoods. Decide whether to count all offenses or only violent/serious ones.
-- [ ] Which crime years to use. 2023–2026 YTD is in the extract; 2026 is partial.
+- [ ] **Data availability for graders.** We need to host `data/` somewhere (Google Drive / OneDrive link in README) or add a one-time download script that caches to `./data`.
+- [ ] **Data files are still tracked in git** (deferred until the project is done, but must happen **before making the Gradescope zip**).
+  - `.gitignore` excludes them, but all four were committed earlier (`ce41586`, `fe36648`), including the 58 MB crime CSV.
+  - Fix: `git rm --cached data/*`, commit, then build the zip with `git archive -o project02.zip HEAD` so history isn't included.
+- [x] ~~Safety rating scaling~~ (decided Dec 9):
+  - Harbor Islands (16 incidents/sq mi) is left out of the min/max and gets a 5. Otherwise plain min-max puts 25 of 26 neighborhoods at 1 or 2.
+  - Keep the even 0.2 cutoffs. On the log scale each band's upper limit is about 1.7× its lower limit, so each step down in rating ≈ 1.7× more incidents per sq mi. Band limits: ~3,070 / ~5,290 / ~9,120 / ~15,720 incidents per sq mi.
+  - Result: 5: 4 + Harbor Islands · 4: 7 · 3: 3 · 2: 6 · 1: 5. Chinatown (0.797) sits just under the 2/1 line.
+- [x] ~~Imputation group size~~ (decided Dec 9): a neighborhood × room_type group with fewer than 3 priced listings falls back to the citywide room_type median.
+  - Affects 6 listings in 5 groups: Chinatown Private room (0 priced, 2 missing), Allston Hotel room (0, 1), North End Private room (2, 1), Longwood Private room (2, 1), West Roxbury Shared room (2, 1).
+  - Reason: a median of 2 or fewer prices is just copying individual listings. The other 43 groups with missing prices have 3+ priced listings (41 of them have 10+).
+- [ ] Step 6 runner: write `init/02-run-spark-jobs.sh` and chain it in `spark-iceberg`'s command (TODO in docker-compose.yaml).
 - [ ] Run `docker compose up --build` on a real machine to confirm Floci RDS + Mongo work end to end.
+- [x] ~~Define "safety rating"~~: incidents per sq mi → log → min-max → 1–5 (see "Decisions for Steps 4–7").
+- [x] ~~Which crime years~~: the whole 2023–present file.
+- [x] ~~Activity flag~~: `is_active` = has open nights OR reviewed since 2024-09-20 (see Availability).
+
+**Housekeeping:**
+- [ ] `Report/stages.md` was rewritten on Dec 10 for the current plan (it described the old zoning-districts idea). Waiting on yungchi's review.
+- [ ] Fix the `load_boundaries()` docstring path in `src/transform/neighborhoods.py`. It should be `raw/neighborhood_boundaries/<date>/neighborhood_boundaries.jsonl`.
+- [ ] `src/transform/__pycache__/*.pyc` is committed. It's ignored now but still tracked.
