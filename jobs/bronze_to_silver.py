@@ -6,7 +6,7 @@ Reads the newest s3a://lake/raw/<dataset>/<date>/ folder of each dataset and
 checks the row count against that folder's _manifest.json. It writes these tables
 to the Glue database `silver`:
 
-    silver.listings                        one row per Airbnb listing (typed, flattened price quote, imputed price, is_available, neighborhood_key)
+    silver.listings                        one row per Airbnb listing (typed, flattened price quote, imputed price, is_available, is_active, neighborhood_key)
     silver.listing_amenities               child: one row per (listing, amenity)      <- amenities JSON array
     silver.listing_price_line_items        child: one row per (listing, quote line)   <- price_quote_raw.quote.raw_price_line_items
     silver.crime_incidents                 one row per crime incident with coordinates (typed, neighborhood_key via point-in-polygon)
@@ -41,8 +41,13 @@ OUTPUT = os.environ.get("SILVER_OUTPUT", "iceberg")  # local test: "parquet:/som
 
 # Price imputation (team decision): a missing price gets the median of listings in
 # the same neighborhood x room_type; if that group has fewer than this many priced
-# listings, the citywide room_type median is used instead. Threshold not final.
-MIN_GROUP_FOR_MEDIAN = 5
+# listings, the citywide room_type median is used instead (team decision Dec 9:
+# a median of 2 or fewer prices just copies individual listings).
+MIN_GROUP_FOR_MEDIAN = 3
+
+# is_active (team decision Dec 10): open nights in the next year, OR reviewed in
+# the 2 years before the Sept 20, 2026 scrape. "Never reviewed" counts as no reviews.
+ACTIVE_REVIEW_SINCE = "2024-09-20"
 
 LOG: list[tuple[str, str, int]] = []
 
@@ -293,6 +298,10 @@ def clean_listings(spark):
     # (has_availability is not used: it is 't' for nearly all of them.)
     listings = listings.withColumn("is_available", F.col("availability_365") > 0)
     log("listings", "listings with is_available = false", listings.where("NOT is_available").count())
+    listings = listings.withColumn(
+        "is_active",
+        F.col("is_available") | F.coalesce(F.col("last_review") >= F.lit(ACTIVE_REVIEW_SINCE).cast("date"), F.lit(False)))
+    log("listings", "listings with is_active = false", listings.where("NOT is_active").count())
     log("listings", "listings with null neighborhood_key", listings.where(F.col(KEY_COL).isNull()).count())
     write_table(spark, listings, "listings")
     write_table(spark, amenities, "listing_amenities")

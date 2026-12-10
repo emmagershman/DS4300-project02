@@ -50,11 +50,12 @@
 - **Listing flags:**
   - `is_available`: the listing has open nights in the next 365 days.
   - `is_active`: the listing is available, or has been reviewed since Sept 20, 2024.
-- Iceberg tables in `silver`: `listings`, `crime_incidents`, `neighborhoods` (plus the polygon child table).
+- **Join key for crimes:** each crime gets its `neighborhood_key` from a point-in-polygon test of its Lat/Long against the Analyze Boston boundary polygons. 118 crimes fall outside every polygon and keep a null key.
+- Iceberg tables in `silver`: `listings` (+ child tables `listing_amenities`, `listing_price_line_items`), `crime_incidents`, `neighborhood_boundaries` and `airbnb_neighbourhoods` (each + a `*_points` polygon child table), and `cleaning_log` (every count recorded by the job).
 
 ### 4. Gold Layer — Integrated Tables
 
-- **Crimes → neighborhoods:** each crime is placed in a neighborhood with a point-in-polygon test of its Lat/Long against the boundary polygons.
+- **Joins on `neighborhood_key`:** listings ↔ Airbnb neighbourhoods (by name), Airbnb neighbourhoods ↔ Analyze Boston boundaries (by name), and crimes → boundaries (key assigned by point-in-polygon in silver).
 - **Safety rating (1–5, 5 = safest):**
   - Incidents per square mile for each neighborhood, over 2023 – present.
   - Take the log, then scale to 0–1 (min-max).

@@ -15,7 +15,7 @@ Example::
     from src.transform.neighborhoods import (
         load_boundaries, assign_neighborhood, with_neighborhood_key)
 
-    boundaries = load_boundaries(spark, "s3a://<bucket>/raw/boundaries/<date>/boston_neighborhood_boundaries.json")
+    boundaries = load_boundaries(spark, "s3a://lake/raw/neighborhood_boundaries/<date>/neighborhood_boundaries.jsonl")
     crimes = assign_neighborhood(crimes, boundaries, lat_col="Lat", lon_col="Long")
     listings = with_neighborhood_key(listings, "neighbourhood_cleansed")
     # crimes now has `neighborhood_key` (null where coordinates are missing or

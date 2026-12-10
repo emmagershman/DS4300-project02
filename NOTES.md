@@ -1,6 +1,6 @@
 # DS4300 Project 02 — Shared Notes
 
-_Running notes for both partners. Last updated: 2026-12-09 (Step 4 updated to the team's keep/drop decisions). Due: **Mon Dec 14, 11:59 pm EST** (no late submissions)._
+_Running notes for both partners. Last updated: 2026-12-10 (Step 4 run on Docker; code aligned with the Dec 9–10 decisions). Due: **Mon Dec 14, 11:59 pm EST** (no late submissions)._
 
 ## Status at a glance
 
@@ -8,9 +8,9 @@ _Running notes for both partners. Last updated: 2026-12-09 (Step 4 updated to th
 |---|---|---|
 | 1. Plan | ✅ Done (initial pipeline plan below; analysis decisions in "Decisions for Steps 4–7") | this file |
 | 2. Source systems | ✅ Done, run on Docker Dec 9 (all 4 counts OK) | `pipeline/seed_sources.py` |
-| 3. Extract → bronze | ✅ Code written + tested locally; run `extract-bronze` on Docker | `pipeline/extract_to_bronze.py` |
-| 4. Clean → silver Iceberg | ✅ Code written + tested locally on the full data (Parquet stand-in for Iceberg); run on Docker | `jobs/bronze_to_silver.py` |
-| 5. Integrate → gold Iceberg | ⏳ | |
+| 3. Extract → bronze | ✅ Done, run on Docker Dec 9, incl. same-day rerun test | `pipeline/extract_to_bronze.py` |
+| 4. Clean → silver Iceberg | ✅ Done, run on Docker Dec 9; threshold 3 + `is_active` added Dec 10 (re-run needed) | `jobs/bronze_to_silver.py`, `notebooks/Step4_read_raw.ipynb` |
+| 5. Integrate → gold Iceberg | ⏳ Next. All decisions made (see "Decisions for Steps 4–7" and "Step 5 plan") | `jobs/silver_to_gold.py` (to write) |
 | 6. Validation + run everything on `docker compose up` | ⏳ | |
 | 7. Glue + Athena views | ⏳ | |
 | Slide deck | ⏳ (waiting on the template) | |
@@ -158,13 +158,13 @@ Run: `docker exec -it spark-iceberg spark-submit /home/iceberg/jobs/bronze_to_si
 | Flatten nested JSON / explode arrays | GeoJSON `properties.*` → columns. `geometry.coordinates` → child tables `*_points` (one row per vertex; Polygons wrapped as MultiPolygons). `amenities` JSON array → `listing_amenities`. `price_quote_raw` → flattened `quote_*` columns plus child `listing_price_line_items`. |
 | Normalize join keys | `neighborhood_key` = strip accents (NFKD) → trim/collapse spaces → lowercase → aliases (Longwood Medical Area → longwood). Crimes get their key by point-in-polygon against the boundaries. Leading zeros: not applicable to names. |
 | Duplicates | Listings: dedupe on `id`, keeping the latest scrape (**0 removed**). Crimes: dedupe on `incident_number` (**0 removed**). Neighborhoods: dedupe on key (**0**). |
-| Keep/drop (team decisions) | **Crimes with blank Lat/Long dropped: 21,599.** Missing prices **imputed**: neighborhood × room_type median (874), or the citywide room_type median when the group has fewer than 5 priced listings (8). Adds `price_is_imputed`, `price_original`, `price_imputation_source`. `is_available = availability_365 > 0` (483 false; kept). |
+| Keep/drop (team decisions) | **Crimes with blank Lat/Long dropped: 21,599.** Missing prices **imputed**: neighborhood × room_type median (876), or the citywide room_type median when the group has fewer than 3 priced listings (6). Adds `price_is_imputed`, `price_original`, `price_imputation_source`. `is_available = availability_365 > 0` (483 false; kept). `is_active = is_available OR last_review >= 2024-09-20` (289 false; kept). |
 | Iceberg tables | `writeTo(...).createOrReplace()` into Glue DB `silver`. Crimes are partitioned by `year`. Rerun-safe. |
 
 Silver tables and local-test row counts:
 | Table | Rows | One row = |
 |---|---|---|
-| silver.listings | 4,368 | a listing (3,486 real prices + 882 imputed) |
+| silver.listings | 4,368 | a listing (3,486 real prices + 882 imputed; flags `is_available`, `is_active`) |
 | silver.listing_amenities | 158,484 | a (listing, amenity) pair |
 | silver.listing_price_line_items | 10,088 | a line of a listing's price quote |
 | silver.crime_incidents | 294,251 | a crime incident with coordinates (315,850 − 21,599 dropped) |
@@ -172,11 +172,24 @@ Silver tables and local-test row counts:
 | silver.neighborhood_boundary_points | 32,111 | a polygon vertex |
 | silver.airbnb_neighbourhoods | 26 | an Inside Airbnb neighbourhood |
 | silver.airbnb_neighbourhood_points | 32,295 | a polygon vertex |
-| silver.cleaning_log | 26 | one metric this job recorded (for the report / Step 6) |
+| silver.cleaning_log | 27 | one metric this job recorded (for the report / Step 6) |
 
 Crimes with coordinates but outside every neighborhood polygon (harbor, city edge): **118**. They are kept with a null key and reported as join non-matches in Step 5. An earlier version also used a rough lat/long box, which wrongly removed about 21 valid harbor-area points; the box is gone and the polygons alone decide now. All 25 listing neighborhoods appear among the crime neighborhoods.
 
 Setup changes made for Step 4: `spark/spark-defaults.conf` adds `-Dio.netty.tryReflectionSetAccessible=true`, which Java 17 + Arrow need for the point-in-polygon step. `neighborhood_key` now strips accents through a UDF. Both scripts use path-style S3 addressing, which Floci needs.
+
+**Silver neighborhoods (decided):** the two boundary files stay as separate tables, `silver.neighborhood_boundaries` (Analyze Boston, used for point-in-polygon and `sqmiles`) and `silver.airbnb_neighbourhoods` (Inside Airbnb), each with a `*_points` child table. Both carry `neighborhood_key`.
+
+## Step 5 plan (gold) — `jobs/silver_to_gold.py`
+
+All inputs decided (see "Decisions for Steps 4–7"). Joins, on `neighborhood_key`:
+1. `silver.listings` ↔ `silver.airbnb_neighbourhoods` (by name): every listing should find its Airbnb neighbourhood. Expected non-match: none on the listing side; Harbor Islands on the right (no listings).
+2. `silver.airbnb_neighbourhoods` ↔ `silver.neighborhood_boundaries` (by name): links the Airbnb map to the Analyze Boston map. Expected: 26 ↔ 26 with the Longwood alias.
+3. `silver.crime_incidents` → `silver.neighborhood_boundaries` (key from point-in-polygon in Step 4): 118 crimes with a null key are the non-matches.
+
+Safety rating: incidents per sq mi → log → min-max over the 25 neighborhoods other than Harbor Islands → bands 0.2 wide (5 = safest); Harbor Islands = 5. Expected bands: 5: 4 + Harbor Islands · 4: 7 · 3: 3 · 2: 6 · 1: 5.
+
+Gold tables: `neighborhood_safety` (26), `neighborhood_price_by_room_type`, `listing_safety` (4,368) — columns as in "Draft gold tables". Medians use real prices only and show `listing_count`. Non-match counts go to a `gold.join_report` table for the slides.
 
 ## Open items / decisions to make
 
@@ -192,12 +205,12 @@ Setup changes made for Step 4: `spark/spark-defaults.conf` adds `-Dio.netty.tryR
   - Affects 6 listings in 5 groups: Chinatown Private room (0 priced, 2 missing), Allston Hotel room (0, 1), North End Private room (2, 1), Longwood Private room (2, 1), West Roxbury Shared room (2, 1).
   - Reason: a median of 2 or fewer prices is just copying individual listings. The other 43 groups with missing prices have 3+ priced listings (41 of them have 10+).
 - [ ] Step 6 runner: write `init/02-run-spark-jobs.sh` and chain it in `spark-iceberg`'s command (TODO in docker-compose.yaml).
-- [ ] Run `docker compose up --build` on a real machine to confirm Floci RDS + Mongo work end to end.
+- [x] ~~Run `docker compose up --build` on a real machine~~ (Dec 9, Mac: Steps 2–4 all OK).
 - [x] ~~Define "safety rating"~~: incidents per sq mi → log → min-max → 1–5 (see "Decisions for Steps 4–7").
 - [x] ~~Which crime years~~: the whole 2023–present file.
 - [x] ~~Activity flag~~: `is_active` = has open nights OR reviewed since 2024-09-20 (see Availability).
 
 **Housekeeping:**
 - [ ] `Report/stages.md` was rewritten on Dec 10 for the current plan (it described the old zoning-districts idea). Waiting on yungchi's review.
-- [ ] Fix the `load_boundaries()` docstring path in `src/transform/neighborhoods.py`. It should be `raw/neighborhood_boundaries/<date>/neighborhood_boundaries.jsonl`.
+- [x] ~~Fix the `load_boundaries()` docstring path~~ (done Dec 10).
 - [ ] `src/transform/__pycache__/*.pyc` is committed. It's ignored now but still tracked.
