@@ -10,7 +10,7 @@ _Running notes for both partners. Last updated: 2026-12-10 (Step 4 run on Docker
 | 2. Source systems | ✅ Done, run on Docker Dec 9 (all 4 counts OK) | `pipeline/seed_sources.py` |
 | 3. Extract → bronze | ✅ Done, run on Docker Dec 9, incl. same-day rerun test | `pipeline/extract_to_bronze.py` |
 | 4. Clean → silver Iceberg | ✅ Done, run on Docker Dec 9; threshold 3 + `is_active` added Dec 10 (re-run needed) | `jobs/bronze_to_silver.py`, `notebooks/Step4_read_raw.ipynb` |
-| 5. Integrate → gold Iceberg | ⏳ Next. All decisions made (see "Decisions for Steps 4–7" and "Step 5 plan") | `jobs/silver_to_gold.py` (to write) |
+| 5. Integrate → gold Iceberg | ✅ Code written + tested locally on the full data (Dec 10); run on Docker | `jobs/silver_to_gold.py` |
 | 6. Validation + run everything on `docker compose up` | ⏳ | |
 | 7. Glue + Athena views | ⏳ | |
 | Slide deck | ⏳ (waiting on the template) | |
@@ -180,7 +180,9 @@ Setup changes made for Step 4: `spark/spark-defaults.conf` adds `-Dio.netty.tryR
 
 **Silver neighborhoods (decided):** the two boundary files stay as separate tables, `silver.neighborhood_boundaries` (Analyze Boston, used for point-in-polygon and `sqmiles`) and `silver.airbnb_neighbourhoods` (Inside Airbnb), each with a `*_points` child table. Both carry `neighborhood_key`.
 
-## Step 5 plan (gold) — `jobs/silver_to_gold.py`
+## Step 5 — Integrate → gold (`jobs/silver_to_gold.py`)
+
+Run: `docker exec -it spark-iceberg spark-submit /home/iceberg/jobs/silver_to_gold.py`
 
 All inputs decided (see "Decisions for Steps 4–7"). Joins, on `neighborhood_key`:
 1. `silver.listings` ↔ `silver.airbnb_neighbourhoods` (by name): every listing should find its Airbnb neighbourhood. Expected non-match: none on the listing side; Harbor Islands on the right (no listings).
@@ -190,6 +192,26 @@ All inputs decided (see "Decisions for Steps 4–7"). Joins, on `neighborhood_ke
 Safety rating: incidents per sq mi → log → min-max over the 25 neighborhoods other than Harbor Islands → bands 0.2 wide (5 = safest); Harbor Islands = 5. Expected bands: 5: 4 + Harbor Islands · 4: 7 · 3: 3 · 2: 6 · 1: 5.
 
 Gold tables: `neighborhood_safety` (26), `neighborhood_price_by_room_type`, `listing_safety` (4,368) — columns as in "Draft gold tables". Medians use real prices only and show `listing_count`. Non-match counts go to a `gold.join_report` table for the slides.
+
+
+**Local test results (Dec 10, full data):**
+
+| Join | Left rows | Unmatched (left) | Unmatched (right) | Why |
+|---|---|---|---|---|
+| listings → airbnb_neighbourhoods | 4,368 | 0 | 1 key: Harbor Islands | Harbor Islands has no listings |
+| airbnb_neighbourhoods ↔ neighborhood_boundaries | 26 | 0 | 0 | same 26 names after normalizing (Longwood alias) |
+| crime_incidents → neighborhood_boundaries | 294,251 | 118 (null key) | 0 | coordinates outside every polygon (harbor, city edge) |
+
+| Gold table | Rows | One row = |
+|---|---|---|
+| gold.neighborhood_safety | 26 | a neighborhood: incidents, sq mi, incidents/sq mi, normalized score, safety rating, listing counts, median real price |
+| gold.neighborhood_price_by_room_type | 59 | a neighborhood × room type: listing counts, median real price, safety rating |
+| gold.listing_safety | 4,368 | an Airbnb listing with price (+ imputed flag), `is_available`, `is_active`, neighborhood, safety rating |
+| gold.join_report | 3 | one join: rows each side, matched, unmatched, explanation |
+
+Incidents counted: 294,133 (= 294,251 − 118). Every listing gets a rating. Bands: 5: Harbor Islands, Hyde Park, Roslindale, South Boston Waterfront, West Roxbury · 4: Allston, Brighton, Charlestown, East Boston, Jamaica Plain, Longwood, Mattapan · 3: Fenway, Mission Hill, South Boston · 2: Bay Village, Beacon Hill, Chinatown, Dorchester, North End, Roxbury · 1: Back Bay, Downtown, Leather District, South End, West End.
+
+**First look at Q1 (real prices only, all room types):** median price by rating 1: $309.50 (816 listings) · 2: $199.50 (1,137) · 3: $287.02 (407) · 4: $233.00 (841) · 5: $201.26 (285). There's no simple "safer = pricier" pattern: the least safe band (1) is the most expensive, likely because it is downtown/tourist areas, where both incidents and prices are high. Break down by room type in Step 7 before drawing conclusions.
 
 ## Open items / decisions to make
 
