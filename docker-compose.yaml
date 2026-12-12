@@ -7,7 +7,9 @@
 #   floci, mongo           source/lake infrastructure (long-running)
 #   seed-sources           Step 2: loads ./data into RDS Postgres + MongoDB, then exits
 #   extract-bronze         Step 3: sources -> s3://lake/raw/<dataset>/<date>/ + manifests, then exits
-#   spark-iceberg          Jupyter + Spark; Steps 4-7 jobs will be run from here (spark-submit)
+#   spark-iceberg          bootstrap buckets/Glue DBs, then init/02-run-spark-jobs.sh runs the Spark jobs
+#                          (Step 4 silver -> Step 5 gold -> Step 6 validation), then starts Jupyter.
+#                          `docker logs -f spark-iceberg` shows progress; skip the jobs with RUN_PIPELINE=0.
 #
 # Based on NU-DS4300/intro-DE-floci (docker-compose.yaml + compose-spark-intro.yaml).
 
@@ -114,14 +116,15 @@ services:
     environment:
       <<: *aws-env
       PYTHONPATH: /home/iceberg
+      RUN_PIPELINE: ${RUN_PIPELINE:-1}   # 0 = start Jupyter without rerunning the Spark jobs
     volumes:
       - ./notebooks:/home/iceberg/notebooks
       - ./jobs:/home/iceberg/jobs
       - ./src:/home/iceberg/src
       - ./init:/opt/init:ro
-    # TODO (Step 6): run the Spark jobs here before starting Jupyter, e.g.
-    #   /opt/init/01-bootstrap-lake.sh && /opt/init/02-run-spark-jobs.sh && exec /bin/notebook
-    command: ["sh", "-c", "/opt/init/01-bootstrap-lake.sh && exec /bin/notebook"]
+    # Step 6: the whole pipeline runs on `docker compose up`. If a job fails, the
+    # container exits before Jupyter starts (see `docker logs spark-iceberg`).
+    command: ["sh", "-c", "/opt/init/01-bootstrap-lake.sh && sh /opt/init/02-run-spark-jobs.sh && exec /bin/notebook"]
     ports:
       - 8888:8888
       - 4040:4040

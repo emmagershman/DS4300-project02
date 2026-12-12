@@ -9,9 +9,9 @@ _Running notes for both partners. Last updated: 2026-12-10 (Step 4 run on Docker
 | 1. Plan | ✅ Done (initial pipeline plan below; analysis decisions in "Decisions for Steps 4–7") | this file |
 | 2. Source systems | ✅ Done, run on Docker Dec 9 (all 4 counts OK) | `pipeline/seed_sources.py` |
 | 3. Extract → bronze | ✅ Done, run on Docker Dec 9, incl. same-day rerun test | `pipeline/extract_to_bronze.py` |
-| 4. Clean → silver Iceberg | ✅ Done, run on Docker Dec 9; threshold 3 + `is_active` added Dec 10 (re-run needed) | `jobs/bronze_to_silver.py`, `notebooks/Step4_read_raw.ipynb` |
-| 5. Integrate → gold Iceberg | ✅ Code written + tested locally on the full data (Dec 10); run on Docker | `jobs/silver_to_gold.py` |
-| 6. Validation + run everything on `docker compose up` | ⏳ | |
+| 4. Clean → silver Iceberg | ✅ Done, run on Docker Dec 10 with threshold 3 + `is_active` (Windows) | `jobs/bronze_to_silver.py`, `notebooks/Step4_read_raw.ipynb` |
+| 5. Integrate → gold Iceberg | ✅ Done, run on Docker Dec 10 (same numbers as the local test) | `jobs/silver_to_gold.py` |
+| 6. Validation + run everything on `docker compose up` | ✅ Done. Full `docker compose down -v` + `up --build` from scratch on Dec 12 (Windows): seed → extract → silver → gold → validate (29/29) → Jupyter, with no manual steps, in about 3.5 min after the containers start | `jobs/validate.py`, `init/02-run-spark-jobs.sh`, `Report/trace.md` |
 | 7. Glue + Athena views | ⏳ | |
 | Slide deck | ⏳ (waiting on the template) | |
 
@@ -140,12 +140,17 @@ Other design choices:
 ## How to run
 
 ```bash
-docker compose up --build        # floci + mongo -> seed-sources -> extract-bronze -> spark-iceberg (Jupyter :8888)
+docker compose up --build        # floci + mongo -> seed-sources -> extract-bronze -> spark-iceberg:
+                                 #   bootstrap -> silver -> gold -> validate -> Jupyter (:8888)
 docker logs seed-sources         # look for "[seed] done"
 docker logs extract-bronze       # count table + "[extract] done"
+docker logs -f spark-iceberg     # "[pipeline] ===== <job> =====" per job, then "[pipeline] done"
 docker exec -it spark-iceberg aws s3 ls s3://lake/raw/ --recursive
+docker exec -it spark-iceberg sh /opt/init/02-run-spark-jobs.sh   # rerun only the Spark jobs (~2 min)
 docker compose down -v           # full reset
 ```
+
+To start Jupyter without rerunning the Spark jobs: `RUN_PIPELINE=0 docker compose up` (Mac/Linux) or `$env:RUN_PIPELINE=0; docker compose up` (PowerShell; undo with `Remove-Item Env:RUN_PIPELINE`).
 
 ## Step 4 — Clean → silver (`jobs/bronze_to_silver.py`)
 
@@ -213,6 +218,28 @@ Incidents counted: 294,133 (= 294,251 − 118). Every listing gets a rating. Ban
 
 **First look at Q1 (real prices only, all room types):** median price by rating 1: $309.50 (816 listings) · 2: $199.50 (1,137) · 3: $287.02 (407) · 4: $233.00 (841) · 5: $201.26 (285). There's no simple "safer = pricier" pattern: the least safe band (1) is the most expensive, likely because it is downtown/tourist areas, where both incidents and prices are high. Break down by room type in Step 7 before drawing conclusions.
 
+## Step 6 — Validation + full pipeline on `docker compose up`
+
+Run on its own: `docker exec -it spark-iceberg spark-submit /home/iceberg/jobs/validate.py`. It also runs automatically after gold.
+
+| Bullet | How |
+|---|---|
+| Compare row counts raw → clean → curated | `jobs/validate.py` reads each dataset's newest `_manifest.json` (source + bronze counts), `silver.cleaning_log` and `gold.join_report`. It checks that every difference between stages equals a count an earlier job recorded. |
+| Join keys not null, unique where expected | Same job. Gold `neighborhood_safety` key not null + unique, `price_by_room_type` (key, room_type) unique, `listing_safety` `listing_id` not null + unique, its `neighborhood_key`, `safety_rating` and `price` not null. Also the silver keys the joins rely on. |
+| By-hand trace of three records | `Report/trace.md`: listings 989163 (real price), 496022 (imputed, inactive) and 1034984412653027516 (Longwood alias), followed from Postgres → bronze CSV → `silver.listings` → `gold.listing_safety`, with the rating math checked by hand. |
+| Whole pipeline on `docker compose up` | `spark-iceberg` runs `init/01-bootstrap-lake.sh`, then `init/02-run-spark-jobs.sh` (silver → gold → validate, each with `spark-submit`), then Jupyter. If a job fails, the container stops before Jupyter. `RUN_PIPELINE=0` skips the jobs. |
+
+Results go to `gold.validation_report` (one row per check); the job exits 1 if any check fails. **Dec 10 run on Docker: 29/29 passed.**
+
+| Dataset | Source system | Bronze | Silver | Gold | Differences |
+|---|---|---|---|---|---|
+| listings | 4,368 | 4,368 | 4,368 | 4,368 (`listing_safety`) | none: 0 duplicate ids; 882 missing prices imputed, not dropped |
+| crime_incidents | 315,850 | 315,850 | 294,251 | 294,133 incidents counted in `neighborhood_safety` | −21,599 blank Lat/Long (silver); 0 duplicates; −118 outside every polygon (kept in silver with a null key) |
+| airbnb_neighbourhoods | 26 | 26 | 26 | 26 linked in `neighborhood_safety` | none |
+| neighborhood_boundaries | 26 | 26 | 26 | 26 (`neighborhood_safety`) | none; Harbor Islands kept (no listings, rated 5) |
+
+Runner time on Docker: about 2 min when rerun in a warm container (silver 69 s, gold 31 s, validate 26 s); about 3.5 min on a fresh `docker compose up` (silver 104 s, gold 57 s, validate 48 s).
+
 ## Open items / decisions to make
 
 - [ ] **Data availability for graders.** We need to host `data/` somewhere (Google Drive / OneDrive link in README) or add a one-time download script that caches to `./data`.
@@ -226,7 +253,9 @@ Incidents counted: 294,133 (= 294,251 − 118). Every listing gets a rating. Ban
 - [x] ~~Imputation group size~~ (decided Dec 9): a neighborhood × room_type group with fewer than 3 priced listings falls back to the citywide room_type median.
   - Affects 6 listings in 5 groups: Chinatown Private room (0 priced, 2 missing), Allston Hotel room (0, 1), North End Private room (2, 1), Longwood Private room (2, 1), West Roxbury Shared room (2, 1).
   - Reason: a median of 2 or fewer prices is just copying individual listings. The other 43 groups with missing prices have 3+ priced listings (41 of them have 10+).
-- [ ] Step 6 runner: write `init/02-run-spark-jobs.sh` and chain it in `spark-iceberg`'s command (TODO in docker-compose.yaml).
+- [x] ~~Step 6 runner~~ (Dec 10): `init/02-run-spark-jobs.sh`, chained in `spark-iceberg`'s command.
+- [ ] **Step 7 hook:** add the Athena-views job to the list in `init/02-run-spark-jobs.sh`, after `validate.py`.
+- [x] ~~Full test from scratch~~ (Dec 12): `docker compose down -v` + `docker compose up --build` ran the whole pipeline; `[pipeline] done`, then Jupyter. The `TypeError ... 'proxies'` traceback in the Jupyter start-up log is a harmless JupyterLab extension-manager warning (httpx version), not our code.
 - [x] ~~Run `docker compose up --build` on a real machine~~ (Dec 9, Mac: Steps 2–4 all OK).
 - [x] ~~Define "safety rating"~~: incidents per sq mi → log → min-max → 1–5 (see "Decisions for Steps 4–7").
 - [x] ~~Which crime years~~: the whole 2023–present file.
