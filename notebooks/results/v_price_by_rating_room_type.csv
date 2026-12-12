@@ -1,0 +1,11 @@
+safety_rating,room_type,listings_with_real_price,median_price
+5,Entire home/apt,172,251.01
+5,Private room,101,131.83
+4,Entire home/apt,504,284.20
+4,Private room,321,126.45
+3,Entire home/apt,313,316.00
+3,Private room,94,155.20
+2,Entire home/apt,687,294.79
+2,Private room,407,86.18
+1,Entire home/apt,715,309.34
+1,Private room,84,290.39
