@@ -243,9 +243,7 @@ Runner time on Docker: about 2 min when rerun in a warm container (silver 69 s, 
 ## Open items / decisions to make
 
 - [ ] **Data availability for graders.** We need to host `data/` somewhere (Google Drive / OneDrive link in README) or add a one-time download script that caches to `./data`.
-- [ ] **Data files are still tracked in git** (deferred until the project is done, but must happen **before making the Gradescope zip**).
-  - `.gitignore` excludes them, but all four were committed earlier (`ce41586`, `fe36648`), including the 58 MB crime CSV.
-  - Fix: `git rm --cached data/*`, commit, then build the zip with `git archive -o project02.zip HEAD` so history isn't included.
+- [x] ~~Data files tracked in git~~ (Dec 12): untracked with `git rm --cached` (they stay on disk in `./data`), along with a stray `.pyc`. They're still in old commits, so build the Gradescope zip with `git archive -o project02.zip HEAD`, which leaves out history and the `.git` folder.
 - [x] ~~Safety rating scaling~~ (decided Dec 9):
   - Harbor Islands (16 incidents/sq mi) is left out of the min/max and gets a 5. Otherwise plain min-max puts 25 of 26 neighborhoods at 1 or 2.
   - Keep the even 0.2 cutoffs. On the log scale each band's upper limit is about 1.7× its lower limit, so each step down in rating ≈ 1.7× more incidents per sq mi. Band limits: ~3,070 / ~5,290 / ~9,120 / ~15,720 incidents per sq mi.
