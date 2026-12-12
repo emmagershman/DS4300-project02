@@ -16,7 +16,6 @@ fi
 JOBS_DIR=/home/iceberg/jobs
 
 # Order matters: each step reads the tables the one before it wrote.
-# Step 7 (Athena views) goes after validate.py.
 for job in \
   bronze_to_silver.py \
   silver_to_gold.py \
@@ -27,5 +26,12 @@ do
   spark-submit "$JOBS_DIR/$job"
   echo "[pipeline] ===== $job finished in $(( $(date +%s) - start ))s ====="
 done
+
+# Step 7: Athena saved queries (plain Python + boto3, not a Spark app). Creates the
+# queries in the `gold` database and writes their results to notebooks/results/.
+echo "[pipeline] ===== create_athena_views.py ====="
+start=$(date +%s)
+python "$JOBS_DIR/create_athena_views.py"
+echo "[pipeline] ===== create_athena_views.py finished in $(( $(date +%s) - start ))s ====="
 
 echo "[pipeline] done"
