@@ -242,7 +242,7 @@ Runner time on Docker: about 2 min when rerun in a warm container (silver 69 s, 
 
 ## Open items / decisions to make
 
-- [ ] **Data availability for graders.** We need to host `data/` somewhere (Google Drive / OneDrive link in README) or add a one-time download script that caches to `./data`.
+- [x] ~~Data availability for graders~~ (Dec 14): the four files are in a shared Google Drive folder; link and download steps in the README and on the title slide.
 - [x] ~~Data files tracked in git~~ (Dec 12): untracked with `git rm --cached` (they stay on disk in `./data`), along with a stray `.pyc`. They're still in old commits, so build the Gradescope zip with `git archive -o project02.zip HEAD`, which leaves out history and the `.git` folder.
 - [x] ~~Safety rating scaling~~ (decided Dec 9):
   - Harbor Islands (16 incidents/sq mi) is left out of the min/max and gets a 5. Otherwise plain min-max puts 25 of 26 neighborhoods at 1 or 2.

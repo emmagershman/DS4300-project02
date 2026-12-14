@@ -1,8 +1,32 @@
 # DS4300 Project 02 — Boston Airbnb × Crime ELT
 
-**Run:** `docker compose up --build` (see `NOTES.md` for design decisions, counts, and status).
-**Data:** put the four source files in `./data/` (git-ignored, too large for the repo):
-`listings.csv`, `neighbourhoods.geojson`, `crime_incident_reports.csv`, `boston_neighborhood_boundaries.json`.
+Design decisions, counts and status are in `NOTES.md`; the by-hand trace is in `Report/trace.md`.
+
+## Data
+
+The source files are too large for the repo (and git-ignored), so they are in a shared folder:
+**https://drive.google.com/drive/folders/18cVjE6E3ZkEQvV2G9VSSI5OZK1M3so6e?usp=sharing**
+
+1. Download the four files from the folder.
+2. Put them in `./data/` at the repo root, with these exact names:
+
+| File | Size |
+|---|---|
+| `data/listings.csv` | 12.2 MB |
+| `data/crime_incident_reports.csv` | 55.4 MB |
+| `data/neighbourhoods.geojson` | 722 KB |
+| `data/boston_neighborhood_boundaries.json` | 1.3 MB |
+
+Use these copies rather than fresh downloads from Inside Airbnb or Analyze Boston: the crime data updates daily and Inside Airbnb replaces old snapshots, so new files would not match the documented counts.
+
+## Running the pipeline
+
+- **Before:** only the four data files above. No API keys, accounts or `.env` file are needed; every setting is for the local Floci emulator and lives in `docker-compose.yaml`.
+- **Run:** `docker compose up --build -d`, then `docker logs -f spark-iceberg` until it prints `[pipeline] done`. Jupyter is then at http://localhost:8888.
+- **Time:** about 4 min once the images are built (seed 11 s, extract 6 s, silver 82 s, gold 39 s, validate 28 s, Athena 25 s). The first build adds about 5 min.
+- **What runs:** one `docker compose up` does source setup (Postgres on Floci RDS + MongoDB) → extract to S3 bronze → silver → gold → validation (29 checks) → 5 Athena saved queries, whose results are written to `notebooks/results/*.csv`. Confirmed from scratch on Dec 12, 2026.
+- **Done by hand, outside the pipeline:** the Step 6 three-record trace (`Report/trace.md`) and the charts in `notebooks/Step7_athena.ipynb`.
+- **Reset:** `docker compose down -v`. Rerun only the transform jobs: `docker exec -it spark-iceberg sh /opt/init/02-run-spark-jobs.sh`. Start Jupyter without rerunning them: `RUN_PIPELINE=0 docker compose up -d` (PowerShell: `$env:RUN_PIPELINE=0; docker compose up -d`).
 
 ---
 
