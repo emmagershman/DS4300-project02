@@ -9,3 +9,6 @@ data/*.geojson
 data/*.json
 manifests/
 .~*
+
+# Team working notes (kept locally, not in the repo)
+NOTES.md

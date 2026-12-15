@@ -1,6 +1,6 @@
 # DS4300 Project 02 — Boston Airbnb × Crime ELT
 
-Design decisions, counts and status are in `NOTES.md`; the by-hand trace is in `Report/trace.md`.
+The by-hand trace is in `Report/trace.md`.
 
 ## Data
 
